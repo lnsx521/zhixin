@@ -106,6 +106,11 @@ function buildRows(rows: Item[]): Row[] {
   return out;
 }
 
+/** iOS ANCS 通知正文被系统截断时，结尾会带省略号（… 或 ...）——据此提示去手机看全文 */
+function isBodyTruncated(body: string): boolean {
+  return /[…]$|\.\.\.$/.test(body.trimEnd());
+}
+
 /** 从消息体提取发件人（微信格式 "xiaoting : 在说了"），失败返回原文 */
 function splitSender(body: string): { sender: string | null; text: string } {
   if (/^https?:/i.test(body)) return { sender: null, text: body };
@@ -237,7 +242,7 @@ export function HomeView({ onOpenSettings }: Props) {
       <aside className="home-side">
         <div className="home-top">
           <div className="home-phone-row">
-            <span className="home-phone-icon"><Icon name="iphone" size={30} /></span>
+            <span className={`home-phone-icon ${link && !link.connected ? "off" : ""}`}><Icon name={link && !link.connected ? "iphone-off" : "iphone"} size={30} /></span>
             <div className="home-phone-col">
               <div className="home-phone-line">
                 <span className="home-phone-wrap" data-tip={link?.device_name || undefined}>
@@ -357,6 +362,7 @@ export function HomeView({ onOpenSettings }: Props) {
                       {sender && <span className="chat-sender">{sender}</span>}
                       <div className="chat-bubble">
                         <p className="chat-text">{text}</p>
+                        {isBodyTruncated(text) && <small className="truncated-hint">查看全文请打开手机阅读</small>}
                         <small className="chat-stime">{m.timeText}</small>
                         <button
                           className="chat-copy"
@@ -437,6 +443,7 @@ export function HomeView({ onOpenSettings }: Props) {
                   ? <DeveloperLetterCard entry={selected} />
                   : <div className="imsg-bubble">
                       <p className="imsg-text">{selected.body}</p>
+                      {isBodyTruncated(selected.body) && <small className="truncated-hint">查看全文请打开手机阅读</small>}
                       <small className="imsg-time">{selected.timeText}</small>
                     </div>
               )}

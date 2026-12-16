@@ -515,8 +515,8 @@ fn extract_longest_digits(text: &str) -> String {
 // ── Toast 点击 → 主窗口 ────────────────────────────────────────
 
 /// 用户点了小弹窗通知。
-/// 配了规则且成功打开应用 → 只打开应用；没配或打开失败 → 发回主窗口定位该条消息。
-/// 两条路径都保留验证码复制。
+/// 点正文/标题任意处（复制按钮、左上角× 除外）→ 弹出主窗口并定位到这条消息；
+/// 若配了打开规则，额外按规则打开第三方应用。两条路径都保留验证码复制。
 #[tauri::command]
 pub fn toast_click_for_main(app: AppHandle, label: String, state: State<'_, AppState>) -> Option<String> {
     let source_id = state
@@ -526,21 +526,21 @@ pub fn toast_click_for_main(app: AppHandle, label: String, state: State<'_, AppS
         .get(&label)
         .and_then(|notification| notification.app_identifier.clone());
 
-    // 配了规则就打开应用；成功则不再定位主窗口（微信等消息后期不进主窗口）。
+    // 配了规则就额外打开第三方应用；成功与否都不影响主窗口定位。
     let opened = source_id.as_deref().and_then(|id| {
         let config = state.config();
         let rule = zhixin_core::app_rules::matching_rule(&config.notifications.app_rules, Some(id))?;
         Some(crate::app_launcher::open(rule))
     });
     if matches!(opened, Some(Ok(()))) {
-        info!("点通知卡片：已按规则打开应用 {}", source_id.unwrap_or_default());
-        return toast_click(app, label, state);
+        info!("点通知卡片：已按规则打开应用 {}", source_id.clone().unwrap_or_default());
     }
     if let Some(Err(error)) = opened {
-        warn!("点通知卡片：打开应用失败，回落主窗口：{error}");
+        warn!("点通知卡片：打开应用失败：{error}");
     }
 
-    // 没配规则 / 打开失败：把完整历史 entry 发给主窗口，让它自动定位到这条消息。
+    // 无论是否配了规则：把主窗口弹出来，并发完整历史 entry 让它定位到这条消息。
+    crate::tray::open_main_window(&app);
     if let Some(notification) = state.phone_notifs.lock().unwrap().get(&label).cloned() {
         let received_at = notification
             .received_at

@@ -108,7 +108,7 @@ export function Connection() {
               <article className={`device-card ${device.current ? "current" : ""}`} key={device.id}>
                 <div className="device-main">
                    <div className="device-identity">
-                     <span className="device-symbol iphone"><Icon name="iphone" size={24} /></span>
+                     <span className={`device-symbol iphone ${device.current && !device.connected ? "off" : ""}`}><Icon name={device.current && !device.connected ? "iphone-off" : "iphone"} size={24} /></span>
                      <div className="device-name-col">
                        <div className="device-title-row">
                          <strong>{device.name}</strong>
