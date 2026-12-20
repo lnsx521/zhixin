@@ -33,7 +33,7 @@ function isChatEntry(e: HistoryEntry): boolean {
   return e.category !== 1 && !e.code && /tencent\.xin|wechat/i.test(e.app_id ?? "");
 }
 
-/** 电话类：category=1 或来源是系统电话（部分安卓 ANCS 兼容层用自定义类别，实测华为用 12） */
+/** 电话类：category=1 或来源是系统电话（部分兼容来源会用自定义类别） */
 function isCallEntry(e: HistoryEntry): boolean {
   return e.category === 1 || /mobilephone/i.test(e.app_id ?? "");
 }

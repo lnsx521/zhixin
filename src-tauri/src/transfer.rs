@@ -3,6 +3,7 @@
 //! 挂在 HTTP 接入的同一端口上（需在网络接入页开启接收器）。
 //! 手机扫码或输入 `http://<电脑>:<端口>/transfer?t=<令牌>`：
 //! - 上传：页面上选文件 → POST multipart → 落进接收文件夹；
+//!   快捷指令也可以直接 POST 到同一个 `/transfer?t=<令牌>`（兼容旧教程）。
 //! - 下载：页面列出接收文件夹里的文件，点击即下载。
 //!
 //! 无需任何客户端与快捷指令，Safari 直接用。
@@ -26,8 +27,9 @@ use tauri::{AppHandle, Manager};
 
 use crate::state::AppState;
 
-/// 单个上传体积上限（手机传视频也够用）。
-const MAX_BODY: usize = 512 * 1024 * 1024;
+/// 单个上传体积上限 2GB：手机 4K 视频也够用。
+/// 流式写入不占内存，上限只防异常请求撑爆磁盘。
+const MAX_BODY: usize = 2 * 1024 * 1024 * 1024;
 /// 列表最多返回的条目数。
 const LIST_LIMIT: usize = 300;
 /// 文件名长度上限。
@@ -46,13 +48,14 @@ pub fn folder(app: &AppHandle) -> PathBuf {
     }
 }
 
-/// 文件名只允许是「纯文件名」：拒绝路径分隔符、上跳、控制字符。
+/// 文件名只允许是「纯文件名」：拒绝路径分隔符、控制字符。
+/// 不拒绝 ".."：文件名里带省略号（如 "使用AI..._top_0_1.mp4"）是正常命名；
+/// 路径分隔符已拒绝，单独的 ".." 构不成上跳。
 fn sanitize_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
         || trimmed.len() > NAME_MAX
         || trimmed.contains(['/', '\\'])
-        || trimmed.contains("..")
         || trimmed.chars().any(|c| c.is_control())
     {
         return None;
@@ -266,9 +269,16 @@ async fn upload(
     let mut saved: Vec<String> = Vec::new();
     let mut shared_text: Option<String> = None;
     while let Ok(Some(mut field)) = multipart.next_field().await {
+        // 诊断：把 iOS 实际发来的字段形态记下来，定位文件 App 分享失败
+        log::info!(
+            "文件互传诊断：字段 name={:?} filename={:?} content_type={:?}",
+            field.name(), field.file_name(), field.content_type()
+        );
         let Some(raw_name) = field.file_name().map(str::to_string) else {
             // 无文件名的字段 = 快捷指令传来的共享文本（任意字段名都收）
             if let Ok(text) = field.text().await {
+                let preview: String = text.chars().take(120).collect();
+                log::info!("文件互传诊断：无文件名字段文本 len={} 前缀={:?}", text.len(), preview);
                 let trimmed = text.trim().to_string();
                 if !trimmed.is_empty() {
                     shared_text = Some(trimmed);
@@ -740,7 +750,9 @@ pub fn open_transfer_folder(window: tauri::WebviewWindow, app: AppHandle) -> Res
 
 pub fn router(app: AppHandle) -> Router {
     Router::new()
-        .route("/transfer", get(page))
+        // /transfer 是给手机浏览器打开的页面；同时接受 POST 作为快捷指令上传地址，
+        // 避免教程里复制的 /transfer?t=... 用 POST 时被 405 拒绝。
+        .route("/transfer", get(page).post(upload))
         .route("/transfer/upload", post(upload))
         .route("/transfer/list", get(list))
         .route("/transfer/file", get(download))
@@ -901,10 +913,10 @@ const PAGE_HTML: &str = r#"<!doctype html>
     <input type="file" id="files" multiple>
     <div id="help-box" style="display:none">
       <p class="muted" style="margin:10px 0 6px">配到 iPhone「分享」菜单（可选）</p>
-      <p style="font-size:13px;line-height:1.7;margin:0 0 8px">在快捷指令 App 新建指令：</p>
-      <p style="font-size:13px;line-height:1.7;margin:0 0 8px"><b>①</b> 添加「从共享表单接收」，类型勾选「图像」「文件」和「文本」；</p>
-      <p style="font-size:13px;line-height:1.7;margin:0 0 8px"><b>②</b> 添加「获取 URL 内容」：方法选 POST，URL 填**下方按钮复制的地址**，请求体选「表单」，添加新字段时类型选「文件」，Key 手动输入 file，值选「快捷指令输入」；</p>
-      <p style="font-size:13px;line-height:1.7;margin:0 0 10px"><b>③</b> 命名保存。以后照片/文件点「分享」→ 选它，直接传到这台电脑。</p>
+      <p style="font-size:13px;line-height:1.7;margin:0 0 8px">一条指令就能发所有内容（照片/视频/文件/网页/文本）：</p>
+      <p style="font-size:13px;line-height:1.7;margin:0 0 8px"><b>①</b> 添加「从共享表单接收」，类型全部勾选（图像、文件、文稿、Safari 浏览器网页、URL、文章、文本等）；</p>
+      <p style="font-size:13px;line-height:1.7;margin:0 0 8px"><b>②</b> 添加「获取 URL 内容」：方法选 POST，URL 填下方按钮复制的地址，请求体选「表单」，只加一个字段：Key 填 key，值选「快捷指令输入」；</p>
+      <p style="font-size:13px;line-height:1.7;margin:0 0 10px"><b>③</b> 命名「发送到电脑」保存。</p>
       <button class="btn secondary" id="copyurl">复制上传地址</button>
     </div>
     <p class="muted" style="margin:12px 0 4px">电脑上的文件</p>

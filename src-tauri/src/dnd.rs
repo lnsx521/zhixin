@@ -2,9 +2,11 @@
 //!
 //! 三层信号：
 //! * 系统级（`SHQueryUserNotificationState`）：D3D 独占全屏、系统演示模式——
-//!   直接静默暂存不询问（独占全屏下弹窗会破坏全屏）；
+//!   直接静默暂存不询问（独占全屏下弹窗会破坏全屏）。注意 `QUNS_BUSY` / `QUNS_QUIET_TIME`
+//!   不是演示状态，不能拿来判定；
 //! * 确定窗口信号：PowerPoint 放映（前台类名 `screenClass`）→「正在全屏演示…」；
 //! * 疑似窗口信号：无边框 + 覆盖整屏（含任务栏）+ 非最大化的前台窗口 →「疑似全屏演示…」。
+//!   任务栏缩略图、开始菜单/搜索浮层、微信/系统截图浮层等外壳窗口要排除，避免误报。
 //!
 //! 静默跟随全屏：全屏退出持续 `dnd_recover_secs` 秒后恢复弹窗，并补送暂存通知。
 
@@ -41,9 +43,9 @@ pub fn system_fullscreen() -> bool {
         match SHQueryUserNotificationState() {
             Ok(state) => matches!(
                 state,
-                QUERY_USER_NOTIFICATION_STATE(2)
-                    | QUERY_USER_NOTIFICATION_STATE(4)
-                    | QUERY_USER_NOTIFICATION_STATE(6)
+                // 3 = D3D 独占全屏，4 = 系统演示模式。
+                // 2 = BUSY、6 = QUIET_TIME，都不等于“正在全屏演示”，不能算。
+                QUERY_USER_NOTIFICATION_STATE(3) | QUERY_USER_NOTIFICATION_STATE(4)
             ),
             Err(_) => false,
         }
@@ -58,8 +60,12 @@ fn window_fullscreen() -> Option<bool> {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowTextW, GetWindowRect,
-        IsZoomed, GWL_STYLE, WS_CAPTION,
+        IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION,
     };
+
+    // 截图浮层、任务栏/搜索浮层通常是透明或分层的窗口，不能当全屏演示。
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+    const WS_EX_LAYERED: u32 = 0x0008_0000;
 
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -80,6 +86,30 @@ fn window_fullscreen() -> Option<bool> {
         if style & WS_CAPTION.0 != 0 {
             return None;
         }
+        // 透明/分层窗口：截图浮层、任务栏缩略图、开始菜单/搜索浮层都在这类。
+        let exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if exstyle & (WS_EX_TRANSPARENT | WS_EX_LAYERED) != 0 {
+            return None;
+        }
+        let mut class_buf = [0u16; 256];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        let class = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+        if matches!(
+            class.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "TaskListThumbnailWnd"
+                | "XamlExplorerHostIslandWindow"
+                | "Windows.UI.Core.CoreWindow"
+                | "WeChatMainWndForPC"
+                | "WeChatScreenshotWnd"
+                | "ScreenClippingHost"
+                | "SnippingTool"
+        ) {
+            return None;
+        }
         let mut rect = RECT::default();
         if GetWindowRect(hwnd, &mut rect).is_err() {
             return None;
@@ -96,15 +126,6 @@ fn window_fullscreen() -> Option<bool> {
         // 必须完整覆盖整个显示器（含任务栏区域）才算全屏
         if rect.left > m.left || rect.top > m.top || rect.right < m.right || rect.bottom < m.bottom
         {
-            return None;
-        }
-        let mut class_buf = [0u16; 256];
-        let class_len = GetClassNameW(hwnd, &mut class_buf);
-        let class = String::from_utf16_lossy(&class_buf[..class_len as usize]);
-        if matches!(
-            class.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
-        ) {
             return None;
         }
         // PowerPoint 放映：确定是演示

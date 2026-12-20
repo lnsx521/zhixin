@@ -97,7 +97,7 @@ export function ToastApp({ mode = "small" }: { mode?: "small" | "expanded" }) {
   }
 
   const t = dict(lang);
-  // 电话类：category=1 或来源是系统电话（部分安卓 ANCS 兼容层用自定义类别）
+  // 电话类：category=1 或来源是系统电话（部分兼容来源用自定义类别）
   const isCall = payload.category === 1 || payload.category === 12 || /mobilephone/i.test(payload.app_id ?? "");
   // 演示勿扰询问卡：category=2（Rust 检测到全屏演示时弹出，非真实通知）
   const isDnd = payload.category === 2;
